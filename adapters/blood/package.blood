@@ -1,0 +1,8 @@
+Package {
+    name: "bench"
+    entry: "bench.main"
+    deps: [
+        Dep { name: "csv" }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

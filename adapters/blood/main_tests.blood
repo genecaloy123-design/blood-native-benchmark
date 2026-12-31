@@ -1,0 +1,29 @@
+namespace bench
+
+test "lookup distinguishes integers from malformed IDs" {
+    let table = records()
+    let ok = lookup(table, r#"{"id":4095}"#)
+    assert ok.status == 200
+    assert ok.content_type == "application/json"
+    let .Text(body) = ok.body else {
+        assert false
+        return
+    }
+    assert body == r#"{"id":4095,"name":"record-4095","value":1003}"#
+    assert lookup(table, r#"{"id":-1}"#).status == 404
+    assert lookup(table, r#"{"id":4096}"#).status == 404
+    assert lookup(table, r#"{"id":true}"#).status == 400
+    assert lookup(table, r#"{"id":1.0}"#).status == 400
+    assert lookup(table, "{}").status == 400
+    assert lookup(table, "{").status == 400
+}
+
+test "heap uses vertex as the secondary key" {
+    let heap: Vec<Entry> = []
+    enqueue(mut heap, Entry { distance: 2, vertex: 0 })
+    enqueue(mut heap, Entry { distance: 1, vertex: 9 })
+    enqueue(mut heap, Entry { distance: 1, vertex: 4 })
+    assert dequeue(mut heap)?.vertex == 4
+    assert dequeue(mut heap)?.vertex == 9
+    assert dequeue(mut heap)?.vertex == 0
+}

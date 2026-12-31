@@ -1,0 +1,199 @@
+namespace bench
+
+priv fn aggregate(data: [u8]) -> str fails { csv.Error, std.Malformed, std.Overflow } {
+    let cursor = csv.Cursor.new(csv.bom_len(data), 1)
+    let opts = csv.Options.rfc4180()
+    let rec = csv.OwnedRecord.new()
+    let totals: Map<str, i64> = Map.new()
+    let _header = cursor.next_record(data, opts, mut rec)?
+    while cursor.next_record(data, opts, mut rec)? is .Some(row) {
+        let key = std.text.from_utf8_slice(rec.field(0))?
+        let amount = std.num.parse_i64(std.text.from_utf8_slice(rec.field(1))?)?
+        let total = (totals.lookup(key) ?? 0) + amount
+        totals.insert(move key, total)
+    }
+    let keys = totals.keys_view().to_vec()
+    keys.sort()
+    let output = ""
+    for key in keys {
+        output.push("$key\t${totals.lookup(key) ?? 0}\n")
+    }
+    output
+}
+
+@derive(Copy)
+priv struct Entry {
+    distance: i64
+    vertex: u64
+}
+
+priv fn before(a: Entry, b: Entry) -> bool {
+    a.distance < b.distance || (a.distance == b.distance && a.vertex < b.vertex)
+}
+
+// std.BinaryHeap is 4-ary in Blood 0.0.28. Use two children per node here.
+priv fn enqueue(mut heap: Vec<Entry>, item: Entry) {
+    let pos = heap.len()
+    heap.push(item)
+    while pos > 0 {
+        let parent = (pos - 1) / 2
+        if !before(item, heap[parent]) { break }
+        heap[pos] = heap[parent]
+        pos = parent
+    }
+    heap[pos] = item
+}
+
+priv fn dequeue(mut heap: Vec<Entry>) -> Entry fails { NotFound } {
+    let first = heap[0]
+    let last = heap.pop()?
+    if !heap.is_empty() {
+        let pos: u64 = 0
+        while pos * 2 + 1 < heap.len() {
+            let child = pos * 2 + 1
+            if child + 1 < heap.len() && before(heap[child + 1], heap[child]) {
+                child += 1
+            }
+            if !before(heap[child], last) { break }
+            heap[pos] = heap[child]
+            pos = child
+        }
+        heap[pos] = last
+    }
+    first
+}
+
+priv struct Graph {
+    offsets: Vec<u64>
+    targets: Vec<u64>
+    weights: Vec<i64>
+    sources: Vec<u64>
+}
+
+priv fn parse_graph(input: str) -> Graph fails { std.Malformed, std.Overflow } {
+    let words = std.text.split_whitespace(input)
+    let n = std.num.parse_u64(words[0])?
+    let m = std.num.parse_u64(words[1])?
+    let q = std.num.parse_u64(words[2])?
+    let offsets: Vec<u64> = Vec.filled(n + 1, 0)
+    let targets: Vec<u64> = Vec.with_capacity(m)
+    let weights: Vec<i64> = Vec.with_capacity(m)
+    let sources: Vec<u64> = Vec.with_capacity(q)
+    // workload.py emits contiguous runs in ascending source order.
+    for i in 0..m {
+        let at = 3 + i * 3
+        let v = std.num.parse_u64(words[at])?
+        offsets[v + 1] += 1
+        targets.push(std.num.parse_u64(words[at + 1])?)
+        weights.push(std.num.parse_i64(words[at + 2])?)
+    }
+    for i in 0..n {
+        offsets[i + 1] += offsets[i]
+    }
+    for i in 0..q {
+        sources.push(std.num.parse_u64(words[3 + m * 3 + i])?)
+    }
+    Graph { offsets, targets, weights, sources }
+}
+
+priv fn distances(g: Graph, source: u64) -> Vec<i64> fails { NotFound } {
+    let dist: Vec<i64> = Vec.filled(g.offsets.len() - 1, -1)
+    dist[source] = 0
+    let heap: Vec<Entry> = [Entry { distance: 0, vertex: source }]
+    while !heap.is_empty() {
+        let item = dequeue(mut heap)?
+        let v = item.vertex
+        if item.distance != dist[v] { continue }
+        for i in g.offsets[v]..g.offsets[v + 1] {
+            let w = g.targets[i]
+            let candidate = item.distance + g.weights[i]
+            if dist[w] == -1 || candidate < dist[w] {
+                dist[w] = candidate
+                enqueue(mut heap, Entry { distance: candidate, vertex: w })
+            }
+        }
+    }
+    dist
+}
+
+priv fn encode(rows: Vec<Vec<i64>>) -> str {
+    let output = ""
+    for row in rows {
+        for i in 0..row.len() {
+            if i > 0 { output.push(" ") }
+            std.text.push_i64(mut output, row[i])
+        }
+        output.push("\n")
+    }
+    output
+}
+
+@derive(Copy, std.Json)
+priv struct Lookup { id: i64 }
+
+@derive(std.Json)
+priv struct Record { id: u64, name: str, value: u64 }
+
+@derive(std.Json)
+priv struct Problem { error: str }
+
+priv fn records() -> Vec<Record> {
+    let table: Vec<Record> = Vec.with_capacity(4096)
+    for id in 0..4096 {
+        table.push(Record { id, name: "record-$id", value: id * 17 % 1009 })
+    }
+    table
+}
+
+priv fn missing() -> http.Response {
+    http.Response.json(404, Problem { error: "not found" })
+}
+
+priv fn lookup(table: Vec<Record>, body: [u8]) -> http.Response {
+    let input = std.json.decode_bytes<Lookup>(body) catch {
+        std.json.Bad { .. } => return http.Response.json(400, Problem { error: "invalid request" })
+    }
+    if input.id < 0 || input.id.to_u64() >= table.len() { return missing() }
+    http.Response.json(200, table[input.id.to_u64()])
+}
+
+priv layer Service(move table: Vec<Record>): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/lookup", 0)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id != 0 || req.query().len() > 0 { return missing() }
+        lookup(table, req.body_bytes())
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, csv.Error, NotFound, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 3 && args[0] == "csv" {
+            std.sys.write_text(args[2], aggregate(std.sys.Fs.read(args[1])?)?)?
+        } else if args.len() == 4 && args[0] == "graph" {
+            let graph = parse_graph(std.sys.Fs.read_text(args[1])?)?
+            let start = std.perf.now_ns()
+            let rows: Vec<Vec<i64>> = []
+            for src in graph.sources {
+                rows.push(distances(graph, src)?)
+            }
+            let elapsed = std.perf.now_ns() - start
+            std.sys.write_text(args[2], encode(rows))?
+            std.sys.write_text(args[3], "$elapsed")?
+        } else if args.len() == 3 && args[0] == "http" {
+            let addr = std.sys.Ipv4Addr.parse(args[1])?.bits()
+            let port = std.num.parse_u64(args[2])?
+            if port > 65535 { return 2 }
+            provide { Service(move records()) } {
+                http.serve_with(port.to_u16(), http.ServeOptions { addr }, { _ => .Continue })?
+            }
+        } else {
+            std.sys.Stdio.eprintln("expected csv INPUT OUTPUT, graph INPUT OUTPUT TIMING, or http BIND PORT")
+            return 2
+        }
+        0
+    }
+}
