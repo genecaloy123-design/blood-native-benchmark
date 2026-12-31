@@ -53,11 +53,12 @@ def generate(root, lang):
 
 def trial(lang, task, pair, position):
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp) / "workspace"
+        root.mkdir()
         leaf = generate(root, lang)
-        env = dict(os.environ, XDG_CACHE_HOME=str(root / "cache"),
+        env = dict(os.environ, XDG_CACHE_HOME=str(Path(tmp) / "cache"),
                    CARGO_TARGET_DIR=str(root / "target"), CARGO_INCREMENTAL="1")
-        db = ["--db", str(root / "store")]
+        db = ["--db", str(Path(tmp) / "store")]
         blood = lang == "blood"
         cmd = ["blood", task, *db] if blood else ["cargo", task, "--offline"]
         if blood and task == "test":

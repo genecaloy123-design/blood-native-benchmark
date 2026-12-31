@@ -1,5 +1,7 @@
 name: Exploratory Blood and Rust edit loop
 
+run-name: Exploratory Blood and Rust edit loop
+
 on:
   workflow_dispatch:
 
