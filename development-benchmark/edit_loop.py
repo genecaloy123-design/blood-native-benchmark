@@ -107,11 +107,11 @@ def trial(lang, task, pair, position):
             elif not blood and "Checking app " not in log:
                 raise ValueError(log)
         gate(BASE + 1)
-        if pair == 0 and task == "test":
+        if task == "test":
             leaf.write_text(original.replace("+ 1 }", "+ 9 }", 1))
             bad = invoke("negative_control", cmd, fail=True)
             log = bad["stdout"] + bad["stderr"]
-            if ("feedback1" if blood else "m1::feedback") not in log:
+            if not re.search(r"\bfeedback1\b" if blood else r"m1::feedback", log):
                 raise ValueError(log)
         sample = {k: v for k, v in row.items() if k not in ("stdout", "stderr", "argv")}
         with (OUT / "samples.jsonl").open("a") as stream:
